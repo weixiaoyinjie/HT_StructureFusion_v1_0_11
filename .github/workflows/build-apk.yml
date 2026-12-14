@@ -1,4 +1,5 @@
 name: Build HT StructureFusion v1.0.11 Phone and Watch8
+
 on:
   workflow_dispatch:
   push:
@@ -12,6 +13,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
     permissions:
       contents: read
 
@@ -37,7 +40,7 @@ jobs:
           test -f wear/build.gradle
           test -f signing/watch8-development.jks
 
-      - name: Android SDK 35 (use preinstalled SDK)
+      - name: Android SDK 35
         run: |
           set -euo pipefail
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -52,13 +55,42 @@ jobs:
           fi
           test -f "$SDK/platforms/android-35/android.jar"
           test -x "$SDK/build-tools/35.0.0/aapt2"
-          echo "Android SDK 35 ready: $SDK"
 
       - name: HT and multi-alert regression
         run: bash tests/run-ht-only.sh
 
-      - name: Build both APKs
-        run: gradle :app:assembleDebug :wear:assembleDebug --no-daemon --stacktrace
+      - name: Build both APKs with automatic retry
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            echo "Build attempt $attempt of 4"
+
+            if gradle :app:assembleDebug :wear:assembleDebug \
+              --no-daemon \
+              --stacktrace \
+              --max-workers=2 \
+              -Dorg.gradle.internal.http.connectionTimeout=120000 \
+              -Dorg.gradle.internal.http.socketTimeout=120000 \
+              2>&1 | tee build-attempt.log; then
+              echo "Build successful"
+              exit 0
+            fi
+
+            if ! grep -Eqi '429|Too Many Requests|timed out|Connection reset|502|503|504' build-attempt.log; then
+              echo "Non-network build error"
+              exit 1
+            fi
+
+            if [ "$attempt" -lt 4 ]; then
+              WAIT=$((attempt * 60))
+              echo "Network error. Retrying in $WAIT seconds"
+              sleep "$WAIT"
+            fi
+          done
+
+          echo "Build failed after 4 attempts"
+          exit 1
 
       - name: Phone APK
         uses: actions/upload-artifact@v4
